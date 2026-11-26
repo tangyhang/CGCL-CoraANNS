@@ -25,6 +25,10 @@ shared thresholds, CPU secondary filtering, and cross-query reuse.
 2. `coraanns::HybridIndex` prepares queries and selects probe lists. Pair
    scheduling prioritizes vanguard clusters to establish useful thresholds early.
 3. GPU kernels filter candidates and reuse query-independent work across queries.
+   The ordinary LUT kernel selects the largest supported batch (up to six
+   queries) whose FP16 lookup tables fit in the GPU's per-block shared memory
+   after the kernel's static allocation. Each query needs eight bytes per
+   padded dimension. The search log reports the selected `batch_q`.
 4. CPU workers apply secondary filtering, refine extended RaBitQ codes and update
    each query's top-k and shared threshold while GPU filtering continues.
 5. The driver gathers IDs and measures recall outside the search timer.

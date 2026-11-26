@@ -67,6 +67,8 @@ class HybridIndex {
     bool candidate_stats_enabled_ = false;
     bool gpu_filter_timing_enabled_ = false;
     bool cross_query_reuse_enabled_ = true;
+    int lut_batch_q_ = 0;
+    bool lut_vanguard_supported_ = false;
     bool cpu_secondary_filter_enabled_ = true;
     size_t vanguard_size_ = default_vanguard_size;
 
@@ -129,6 +131,11 @@ class HybridIndex {
     }
     void set_cross_query_reuse(bool enabled) {
         cross_query_reuse_enabled_ = enabled;
+    }
+    int get_batch_q() const {
+        if (ip_kernel_type_ != KernelType::Lut4Bit || !cross_query_reuse_enabled_)
+            return 1;
+        return lut_batch_q_;
     }
     void set_cpu_secondary_filter(bool enabled) {
         cpu_secondary_filter_enabled_ = enabled;
@@ -193,7 +200,7 @@ class HybridIndex {
     void seed_thresholds(const float *in, size_t nq);
 
     void search(const float *h_queries, size_t num_queries, size_t topk, size_t nprobe,
-                float *h_final_dists, uint32_t *h_final_pids, int batch_q = default_batch_q);
+                float *h_final_dists, uint32_t *h_final_pids);
 
   private:
     void allocate_candidate_queue();

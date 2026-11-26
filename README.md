@@ -68,7 +68,7 @@ build/bin/coraanns_build_index \
   8 data/demo/ivf.index l2 false
 build/bin/coraanns_search \
   data/demo/ivf.index data/demo/queries.fvecs data/demo/groundtruth.ivecs \
-  --topk 10 --nprobes 4,8,16 --threads 4 --batch-q 4 --rounds 5 --warmup 1 \
+  --topk 10 --nprobes 4,8,16 --threads 4 --rounds 5 --warmup 1 \
   --vanguard-size 5 --cpu-secondary-filter true \
   --recall-base data/demo/base.fvecs
 ```

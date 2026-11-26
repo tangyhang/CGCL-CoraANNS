@@ -14,7 +14,6 @@
     "rounds": 5,
     "warmup": 1,
     "threads": 72,
-    "batch_q": 4,
     "query_chunk": 3334,
     "gpu_query_chunk": 512,
     "vanguard_size": 5,

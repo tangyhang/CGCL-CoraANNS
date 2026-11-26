@@ -263,7 +263,7 @@ __host__ __device__ constexpr size_t align_up_size(size_t value, size_t alignmen
 }
 
 size_t vanguard_dynamic_smem_bytes(int padded_dim) {
-    const size_t lut_bytes = (size_t)(padded_dim / 4) * 16 * sizeof(half);
+    const size_t lut_bytes = query_lut_bytes(padded_dim);
     const size_t cub_offset = align_up_size(lut_bytes, alignof(VanguardRadixTempStorage));
     const size_t best_offset =
         align_up_size(cub_offset + sizeof(VanguardRadixTempStorage), alignof(float));
@@ -272,7 +272,7 @@ size_t vanguard_dynamic_smem_bytes(int padded_dim) {
 }
 
 size_t vanguard_recovery_dynamic_smem_bytes(int padded_dim) {
-    const size_t lut_bytes = (size_t)(padded_dim / 4) * 16 * sizeof(half);
+    const size_t lut_bytes = query_lut_bytes(padded_dim);
     const size_t cub_offset = align_up_size(lut_bytes, alignof(VanguardRecoveryRadixTempStorage));
     const size_t seed_offset =
         align_up_size(cub_offset + sizeof(VanguardRecoveryRadixTempStorage), alignof(int));
@@ -473,7 +473,7 @@ __global__ void computeInnerProducts1BitLutProducerVanguardRecovery(
     const int *d_seed_indices, const int *d_seed_counts) {
     QueueIndex queue_write_limit = d_global_buffer.capacity;
     const int tid = threadIdx.x;
-    const int lut_elements = (params.D / 4) * 16;
+    const int lut_elements = query_lut_elements(params.D);
     const int num_lut_loads = lut_elements / 8;
     const size_t short_code_length = params.D / 32;
 
@@ -591,7 +591,7 @@ __launch_bounds__(256, Q == 4 ? 3 : 1) void computeInnerProducts1BitLutProducerP
     QueueIndex queue_write_limit = d_global_buffer.capacity;
     const int tid = threadIdx.x;
     const int num_threads = blockDim.x;
-    const int lut_elements = (params.D / 4) * 16;
+    const int lut_elements = query_lut_elements(params.D);
     const int num_lut_loads = lut_elements / 8;
     const size_t scl = params.D / 32;
 

@@ -28,7 +28,7 @@ void print_usage(const char *program) {
     std::cerr << "Usage: " << program
               << " <index_file> <query_file> <gt_file>"
                  " [--topk 100] [--nprobes 40,50,...] [--rounds 5]"
-                 " [--warmup 1] [--batch-q 4] [--query-chunk N] [--threads N]"
+                 " [--warmup 1] [--query-chunk N] [--threads N]"
                  " [--vanguard-size 5] [--cpu-secondary-filter true]"
                  " [--queue-capacity 67108864] [--queue-spill-capacity 16777216]"
                  " [--cross-query-reuse true] [--candidate-stats false]"
@@ -59,11 +59,8 @@ int main(int argc, char **argv) {
         const size_t test_round = options.get_size("rounds", 5);
         const size_t warmup_rounds = options.get_size("warmup", 1);
         const bool recall_once = options.get_bool("recall-once", false);
-        const size_t requested_batch_q = options.get_size("batch-q", coraanns::default_batch_q);
-        if (requested_batch_q < 1 || requested_batch_q > 6) {
-            throw std::invalid_argument("batch-q must be in [1, 6]");
-        }
-        const int batch_q = static_cast<int>(requested_batch_q);
+        if (!options.get("batch-q", "").empty())
+            std::cerr << "[warning] --batch-q is deprecated; selecting a batch from GPU shared memory.\n";
         const size_t requested_threads =
             options.get_size("threads", static_cast<size_t>(omp_get_max_threads()));
         if (requested_threads == 0 ||
@@ -183,7 +180,7 @@ int main(int argc, char **argv) {
 
         std::cout << "Algorithm: CoraANN (GPU filtering + CPU refinement)\n"
                   << "topk: " << topk << "\n"
-                  << "batch_q: " << batch_q << "\n"
+                  << "batch_q: " << gpu_ivf.get_batch_q() << "\n"
                   << "query_chunk: " << query_chunk << "\n"
                   << "cpu_threads: " << cpu_threads << "\n"
                   << "queue_capacity: " << queue_capacity << "\n"
@@ -228,8 +225,7 @@ int main(int argc, char **argv) {
                 float *chunk_dists = results_dists.data() + begin * topk;
                 uint32_t *chunk_pids = results_pids.data() + begin * topk;
                 gpu_ivf.reset_buffer(chunk_queries, count);
-                gpu_ivf.search(chunk_queries, count, topk, nprobe, chunk_dists, chunk_pids,
-                               batch_q);
+                gpu_ivf.search(chunk_queries, count, topk, nprobe, chunk_dists, chunk_pids);
                 stats.submitted += static_cast<uint64_t>(gpu_ivf.get_last_submitted_count());
                 stats.actual_refined += static_cast<uint64_t>(gpu_ivf.get_last_refined_count());
                 stats.gpu_filter_ms += gpu_ivf.get_last_gpu_filter_ms();

@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <iostream>
 #include <cuda_runtime.h>
 #include <cublas_v2.h>
@@ -31,6 +32,36 @@ using namespace detail;
 
 #define CUDA_CHECK(call) ::coraanns::detail::check_cuda((call), #call)
 #define CORAANNS_CUBLAS_CHECK(call) ::coraanns::detail::check_cublas((call), #call)
+
+namespace {
+constexpr int max_lut_batch_q = 6;
+
+template <typename Kernel>
+bool configure_dynamic_shared_memory(Kernel kernel, size_t block_limit, size_t required_bytes) {
+    cudaFuncAttributes attributes{};
+    CUDA_CHECK(cudaFuncGetAttributes(&attributes, kernel));
+    if (attributes.sharedSizeBytes >= block_limit ||
+        required_bytes > block_limit - attributes.sharedSizeBytes)
+        return false;
+
+    // The per-kernel limit is shared by indexes on this device. Set the same
+    // value for every index and reserve only the bytes requested at launch.
+    CUDA_CHECK(cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize,
+                                    static_cast<int>(block_limit - attributes.sharedSizeBytes)));
+    return true;
+}
+
+template <int Q>
+int configure_query_batch(size_t max_queries, size_t lut_bytes, size_t block_limit) {
+    if (Q <= max_queries &&
+        configure_dynamic_shared_memory(computeInnerProducts1BitLutProducerPersistentQBatch<Q>,
+                                        block_limit, Q * lut_bytes))
+        return Q;
+    if constexpr (Q > 2)
+        return configure_query_batch<Q - 1>(max_queries, lut_bytes, block_limit);
+    return 1;
+}
+} // namespace
 
 HybridIndex::HybridIndex() {
     try {
@@ -237,6 +268,27 @@ void HybridIndex::prepare_workspace(size_t max_queries, size_t max_topk, size_t 
         throw std::logic_error("load an index before preparing workspace");
     validate_search_shape(max_queries, max_topk, max_nprobe, num_centroids, padded_dim);
     free_workspace();
+
+    int device = 0;
+    int block_shared_limit = 0;
+    CUDA_CHECK(cudaGetDevice(&device));
+    CUDA_CHECK(cudaDeviceGetAttribute(&block_shared_limit, cudaDevAttrMaxSharedMemoryPerBlockOptin,
+                                      device));
+    const size_t lut_bytes = query_lut_bytes(padded_dim);
+    if (configure_dynamic_shared_memory(computeInnerProducts1BitLutProducerPersistentQBatch<1>,
+                                        block_shared_limit, lut_bytes)) {
+        lut_batch_q_ =
+            configure_query_batch<max_lut_batch_q>(max_queries, lut_bytes, block_shared_limit);
+        lut_vanguard_supported_ =
+            configure_dynamic_shared_memory(computeInnerProducts1BitLutProducerVanguard,
+                                            block_shared_limit,
+                                            vanguard_dynamic_smem_bytes(padded_dim)) &&
+            configure_dynamic_shared_memory(computeInnerProducts1BitLutProducerVanguardRecovery,
+                                            block_shared_limit,
+                                            vanguard_recovery_dynamic_smem_bytes(padded_dim));
+    }
+    if (ip_kernel_type_ == KernelType::Lut4Bit && lut_batch_q_ == 0)
+        throw std::invalid_argument("one query LUT exceeds the device's per-block shared memory");
     ws_max_queries = max_queries;
     ws_max_topk = max_topk;
     ws_max_nprobe = max_nprobe;
@@ -294,7 +346,7 @@ void HybridIndex::prepare_workspace(size_t max_queries, size_t max_topk, size_t 
     CUDA_CHECK(cudaMallocAsync(&ws_d_q_scale, max_queries * sizeof(float), stream));
     CUDA_CHECK(cudaMallocAsync(&ws_d_q_min, max_queries * sizeof(float), stream));
 
-    size_t lut_elements_per_q = (padded_dim / 4) * 16;
+    const size_t lut_elements_per_q = query_lut_elements(padded_dim);
     CUDA_CHECK(cudaMallocAsync(&ws_d_global_luts, max_queries * lut_elements_per_q * sizeof(half),
                                stream));
     CUDA_CHECK(cudaStreamSynchronize(stream));
@@ -302,6 +354,8 @@ void HybridIndex::prepare_workspace(size_t max_queries, size_t max_topk, size_t 
 }
 
 void HybridIndex::free_workspace() noexcept {
+    lut_batch_q_ = 0;
+    lut_vanguard_supported_ = false;
     workspace_ready_ = false;
     ws_max_queries = ws_max_topk = ws_max_nprobe = ws_vanguard_size_ = 0;
     if (ws_d_queries)
@@ -396,10 +450,12 @@ void HybridIndex::reset_buffer(const float *h_queries, size_t num_queries) {
 }
 
 void HybridIndex::search(const float *h_queries, size_t num_queries, size_t topk, size_t nprobe,
-                         float *h_final_dists, uint32_t *h_final_pids, int batch_q) {
+                         float *h_final_dists, uint32_t *h_final_pids) {
     validate_workspace(num_queries, topk, nprobe);
-    if (!h_queries || !h_final_dists || !h_final_pids || batch_q < 1 || batch_q > 6)
-        throw std::invalid_argument("invalid search buffers or batch-q (expected 1..6)");
+    if (!h_queries || !h_final_dists || !h_final_pids)
+        throw std::invalid_argument("invalid search buffers");
+    if (ip_kernel_type_ == KernelType::Lut4Bit && lut_batch_q_ == 0)
+        throw std::invalid_argument("one query LUT exceeds the device's per-block shared memory");
     if (!h_exact_base_mapping && (!h_long_codes_ref || !h_ex_factors_ref))
         throw std::logic_error("extended codes or an exact-refine base are required");
 
@@ -501,11 +557,21 @@ void HybridIndex::search(const float *h_queries, size_t num_queries, size_t topk
 
     TICK();
 
+    const size_t requested_vanguard_depth = std::min(nprobe, vanguard_size_);
+    const bool vanguard_fits =
+        lut_vanguard_supported_ && std::max(topk, size_t{20}) <= VANGUARD_MAX_KEEP;
+    const size_t vanguard_depth =
+        ip_kernel_type_ == KernelType::Lut4Bit && vanguard_fits ? requested_vanguard_depth : 0;
+    if (ip_kernel_type_ == KernelType::Lut4Bit && requested_vanguard_depth && !vanguard_fits)
+        std::cerr << "[warning] vanguard exceeds its top-k or shared-memory limit; "
+                     "all pairs will use the QBatch kernel.\n";
+
     int total_probes = num_queries * nprobe;
     flatten_pairs_kernel<<<(total_probes + 255) / 256, 256, 0, stream>>>(d_probe_idx, num_queries,
                                                                          nprobe, d_sorted_pairs);
     thrust::sort(thrust::cuda::par.on(stream), d_sorted_pairs, d_sorted_pairs + total_probes,
-                 PairSortCompare(vanguard_size_));
+                 PairSortCompare(ip_kernel_type_ == KernelType::Lut4Bit ? vanguard_depth
+                                                                       : vanguard_size_));
 
     dim3 grid_lut(1, num_queries);
     precompute_lut_fp16_kernel<<<grid_lut, 256, 0, stream>>>(d_queries, ws_d_global_luts,
@@ -543,11 +609,6 @@ void HybridIndex::search(const float *h_queries, size_t num_queries, size_t topk
 
     if (ip_kernel_type_ == KernelType::Lut4Bit) {
 
-        const int requested_vanguard_depth =
-            static_cast<int>((nprobe < vanguard_size_) ? nprobe : vanguard_size_);
-        const int vanguard_keep = ((int)topk > 20) ? (int)topk : 20;
-        const bool vanguard_supported = vanguard_keep <= VANGUARD_MAX_KEEP;
-        const int vanguard_depth = vanguard_supported ? requested_vanguard_depth : 0;
         const int num_vanguard = num_queries * vanguard_depth;
         const int num_far = total_probes - num_vanguard;
 
@@ -555,17 +616,11 @@ void HybridIndex::search(const float *h_queries, size_t num_queries, size_t topk
             bitwiseParams.d_sorted_pairs = d_sorted_pairs;
             bitwiseParams.num_pairs = num_vanguard;
             const size_t smem_vanguard = vanguard_dynamic_smem_bytes(padded_dim);
-            CUDA_CHECK(cudaFuncSetAttribute(computeInnerProducts1BitLutProducerVanguard,
-                                            cudaFuncAttributeMaxDynamicSharedMemorySize,
-                                            (int)smem_vanguard));
             computeInnerProducts1BitLutProducerVanguard<<<640, VANGUARD_BLOCK_THREADS,
                                                           smem_vanguard, stream>>>(
                 bitwiseParams, d_global_buffer, d_vram_write_count, d_dynamic_thresholds,
                 d_global_pair_counter, ws_d_vanguard_seed_indices, ws_d_vanguard_seed_counts);
             CUDA_CHECK(cudaGetLastError());
-        } else if (requested_vanguard_depth > 0) {
-            std::cerr << "[warning] topk=" << topk << " exceeds Vanguard streaming limit "
-                      << VANGUARD_MAX_KEEP << "; all pairs will use the QBatch kernel.\n";
         }
 
         // Continue ordinary filtering while the CPU refines vanguard seeds.
@@ -579,11 +634,7 @@ void HybridIndex::search(const float *h_queries, size_t num_queries, size_t topk
 
             auto launch_qbatch = [&](auto Q_type) {
                 constexpr int Q = decltype(Q_type)::value;
-                size_t shared_mem_size = (size_t)Q * (padded_dim / 4) * 16 * sizeof(half);
-
-                CUDA_CHECK(cudaFuncSetAttribute(
-                    computeInnerProducts1BitLutProducerPersistentQBatch<Q>,
-                    cudaFuncAttributeMaxDynamicSharedMemorySize, (int)shared_mem_size));
+                const size_t shared_mem_size = Q * query_lut_bytes(padded_dim);
                 computeInnerProducts1BitLutProducerPersistentQBatch<Q>
                     <<<max_persistent_blocks, 256, shared_mem_size, stream>>>(
                         bitwiseParams, d_global_buffer, d_vram_write_count, d_dynamic_thresholds,
@@ -591,34 +642,25 @@ void HybridIndex::search(const float *h_queries, size_t num_queries, size_t topk
                 CUDA_CHECK(cudaGetLastError());
             };
 
-            if (!cross_query_reuse_enabled_) {
-
+            switch (get_batch_q()) {
+            case 1:
                 launch_qbatch(std::integral_constant<int, 1>{});
-            } else {
-                switch (batch_q) {
-                case 1:
-                    launch_qbatch(std::integral_constant<int, 1>{});
-                    break;
-                case 2:
-                    launch_qbatch(std::integral_constant<int, 2>{});
-                    break;
-                case 3:
-                    launch_qbatch(std::integral_constant<int, 3>{});
-                    break;
-                case 4:
-                    launch_qbatch(std::integral_constant<int, 4>{});
-                    break;
-                case 5:
-                    launch_qbatch(std::integral_constant<int, 5>{});
-                    break;
-                case 6:
-                    launch_qbatch(std::integral_constant<int, 6>{});
-                    break;
-                default:
-                    std::cerr << "[error] unsupported batch_q=" << batch_q
-                              << " (allowed: 1,2,3,4,5,6)\n";
-                    throw std::invalid_argument("unsupported batch-q");
-                }
+                break;
+            case 2:
+                launch_qbatch(std::integral_constant<int, 2>{});
+                break;
+            case 3:
+                launch_qbatch(std::integral_constant<int, 3>{});
+                break;
+            case 4:
+                launch_qbatch(std::integral_constant<int, 4>{});
+                break;
+            case 5:
+                launch_qbatch(std::integral_constant<int, 5>{});
+                break;
+            case max_lut_batch_q:
+                launch_qbatch(std::integral_constant<int, max_lut_batch_q>{});
+                break;
             }
         }
 
@@ -629,9 +671,6 @@ void HybridIndex::search(const float *h_queries, size_t num_queries, size_t topk
             bitwiseParams.d_sorted_pairs = d_sorted_pairs;
             bitwiseParams.num_pairs = num_vanguard;
             const size_t smem_recovery = vanguard_recovery_dynamic_smem_bytes(padded_dim);
-            CUDA_CHECK(cudaFuncSetAttribute(computeInnerProducts1BitLutProducerVanguardRecovery,
-                                            cudaFuncAttributeMaxDynamicSharedMemorySize,
-                                            (int)smem_recovery));
             computeInnerProducts1BitLutProducerVanguardRecovery<<<640, VANGUARD_BLOCK_THREADS,
                                                                   smem_recovery, stream>>>(
                 bitwiseParams, d_global_buffer, d_vram_write_count, d_dynamic_thresholds,

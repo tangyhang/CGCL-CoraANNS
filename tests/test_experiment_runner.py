@@ -25,7 +25,7 @@ class RunnerIntegrationTest(unittest.TestCase):
         self.config.write_text(json.dumps({
             "dataset": "test_fixture", "nlist": 8,
             "files": dict(index="index", queries="queries", groundtruth="truth", base="base"),
-            "search": dict(topk=2, rounds=5, warmup=1, threads=2, batch_q=4,
+            "search": dict(topk=2, rounds=5, warmup=1, threads=2,
                            query_chunk=2, gpu_query_chunk=2, vanguard_size=5,
                            cpu_secondary_filter=True, cross_query_reuse=True),
             "experiments": {"overall": {"nprobes": [2, 4]}}
@@ -64,6 +64,7 @@ class RunnerIntegrationTest(unittest.TestCase):
         self.assertEqual(metadata["executables"]["coraanns_search"]["path"], str(binary))
         self.assertTrue(all(job["returncode"] == 0 for job in metadata["jobs"]))
         command = metadata["jobs"][0]["command"]
+        self.assertNotIn("--batch-q", command)
         self.assertEqual(command[command.index("--queue-capacity") + 1], "4096")
         self.assertEqual(command[command.index("--queue-spill-capacity") + 1], "0")
         for job in metadata["jobs"][1:]:

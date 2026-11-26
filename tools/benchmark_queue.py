@@ -57,7 +57,7 @@ def main():
         command = ["numactl", "--interleave=all", str(binaries[version]),
                    str(files["index"]), str(files["queries"]), str(files["groundtruth"]),
                    "--topk", "100", "--nprobes", settings["nprobes"],
-                   "--rounds", "5", "--warmup", "1", "--batch-q", "4",
+                   "--rounds", "5", "--warmup", "1",
                    "--query-chunk", str(settings["query_chunk"]), "--threads", str(args.threads),
                    "--vanguard-size", "5", "--cpu-secondary-filter", "true",
                    "--cross-query-reuse", "true", "--profile", "false", "--candidate-stats", "false",

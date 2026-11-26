@@ -88,7 +88,6 @@ def make_jobs(config, args):
             vg = settings["vanguard_size"] if vanguard is None else vanguard
             cf = settings["cpu_secondary_filter"] if secondary is None else secondary
             command += ["--threads", str(threads if workers is None else workers),
-                        "--batch-q", str(settings["batch_q"]),
                         "--query-chunk", str(settings["query_chunk"]),
                         "--vanguard-size", str(vg),
                         "--cpu-secondary-filter", str(cf).lower(),

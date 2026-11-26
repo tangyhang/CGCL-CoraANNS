@@ -15,7 +15,8 @@ static void require(bool value, const char *message) {
 }
 
 template <size_t Count = 32768, size_t TopK = 100> struct Fixture {
-    static constexpr size_t count = Count, dim = 96, padded = 128;
+    static constexpr size_t count = Count, dim = 96;
+    const size_t padded;
     static constexpr size_t clusters = 8, queries = 5, bits = 7, k = TopK;
     std::vector<float> centroids = std::vector<float>(clusters * padded);
     std::vector<float> rotation = std::vector<float>(dim * padded);
@@ -28,7 +29,7 @@ template <size_t Count = 32768, size_t TopK = 100> struct Fixture {
     std::vector<float> query = std::vector<float>(queries * dim);
     std::vector<uint32_t> expected;
 
-    Fixture() {
+    explicit Fixture(size_t padded_dim = 128) : padded(padded_dim) {
         for (size_t d = 0; d < dim; ++d)
             rotation[d * padded + d] = 1;
         for (size_t i = 0; i < count; ++i) {
@@ -65,7 +66,7 @@ static void initialize(coraanns::HybridIndex &engine, const F &f, size_t capacit
 }
 
 template <class F>
-static void check(coraanns::HybridIndex &engine, const F &f, size_t chunk, int batch_q = 4,
+static void check(coraanns::HybridIndex &engine, const F &f, size_t chunk,
                   bool expect_all_consumed = false) {
     std::vector<uint32_t> ids(f.queries * f.k);
     std::vector<float> distances(f.queries * f.k);
@@ -74,7 +75,7 @@ static void check(coraanns::HybridIndex &engine, const F &f, size_t chunk, int b
         const float *query = f.query.data() + begin * f.dim;
         engine.reset_buffer(query, n);
         engine.search(query, n, f.k, f.clusters, distances.data() + begin * f.k,
-                      ids.data() + begin * f.k, batch_q);
+                      ids.data() + begin * f.k);
         require(engine.get_last_submitted_count() == n * f.count,
                 "candidate count changed: dropped or duplicated candidates");
         if (expect_all_consumed)
@@ -110,10 +111,10 @@ int main() {
                     for (bool secondary : {false, true}) {
                         engine.set_cpu_secondary_filter(secondary);
                         for (int round = 0; round < 3; ++round) {
-                            check(engine, f, f.queries, 4, !secondary);
+                            check(engine, f, f.queries, !secondary);
                             if (capacity > f.queries * f.count)
                                 require(engine.get_last_spilled_count() == 0, "unexpected spill");
-                            check(engine, f, 2, 4, !secondary);
+                            check(engine, f, 2, !secondary);
                         }
                     }
                 }
@@ -141,9 +142,27 @@ int main() {
             omp_set_num_threads(4);
             coraanns::HybridIndex engine;
             initialize(engine, f, 8192, 262144, 5);
-            for (int batch_q : {1, 2, 3, 5, 6})
-                check(engine, f, f.queries, batch_q);
-            std::cout << "PASS: LUT query batches 1/2/3/5/6\n";
+            require(engine.get_batch_q() == f.queries, "small LUTs should fit all fixture queries");
+            check(engine, f, f.queries);
+            engine.set_cross_query_reuse(false);
+            require(engine.get_batch_q() == 1, "disabling cross-query reuse should use one query");
+            check(engine, f, f.queries);
+
+            int device = 0;
+            int shared_limit = 0;
+            require(cudaGetDevice(&device) == cudaSuccess &&
+                        cudaDeviceGetAttribute(&shared_limit, cudaDevAttrMaxSharedMemoryPerBlockOptin,
+                                               device) == cudaSuccess,
+                    "could not read GPU shared-memory limit");
+            // Leave one padded step for the kernel's static storage, but not
+            // enough room for the vanguard kernel's extra scratch space.
+            const size_t padded = (shared_limit / (8 * 64) - 1) * 64;
+            Fixture<128, 10> wide(padded);
+            coraanns::HybridIndex wide_engine;
+            initialize(wide_engine, wide, 8192, 8192, 5);
+            require(wide_engine.get_batch_q() == 1, "only one wide query LUT fits");
+            check(wide_engine, wide, wide.queries);
+            std::cout << "PASS: automatic LUT batches for small and wide dimensions\n";
         }
         {
             Fixture<> empty;

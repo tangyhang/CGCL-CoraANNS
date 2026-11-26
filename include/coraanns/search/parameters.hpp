@@ -7,7 +7,6 @@
 namespace coraanns {
 
 inline constexpr std::size_t default_vanguard_size = 5;
-inline constexpr int default_batch_q = 4;
 // LUT preparation uses grid.y; candidate query/probe IDs occupy 16 bits each.
 inline constexpr std::size_t max_query_chunk = 65535;
 inline constexpr std::size_t max_probe_count = 65536;

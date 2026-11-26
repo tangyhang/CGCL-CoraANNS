@@ -44,7 +44,6 @@ int main() {
         rejects([&] { engine.search(q.data(), queries + 1, 10, 1, distances, ids); });
         rejects([&] { engine.search(q.data(), queries, 11, 1, distances, ids); });
         rejects([&] { engine.search(q.data(), queries, 10, 2, distances, ids); });
-        rejects([&] { engine.search(q.data(), queries, 10, 1, distances, ids, 7); });
         rejects([&] { engine.set_vanguard_size(1); });
         for (int iteration = 0; iteration < 3; ++iteration) {
             engine.reset_buffer(q.data(), queries);

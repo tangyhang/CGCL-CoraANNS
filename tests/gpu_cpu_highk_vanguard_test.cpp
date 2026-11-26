@@ -52,7 +52,7 @@ static Result run(coraanns::HybridIndex &engine, const Fixture &f, size_t topk, 
         const float *query = f.query.data() + begin * f.dim;
         engine.reset_buffer(query, n);
         engine.search(query, n, topk, f.clusters, distances.data() + begin * topk,
-                      ids.data() + begin * topk, 4);
+                      ids.data() + begin * topk);
     }
     Result result(f.queries);
     for (size_t q = 0; q < f.queries; ++q) {

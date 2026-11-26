@@ -10,6 +10,14 @@ constexpr size_t FAST_SIZE = 32;
 static constexpr int BITS_PER_CHUNK = 4;
 static constexpr int LUT_SIZE = (1 << BITS_PER_CHUNK);
 
+__host__ __device__ constexpr size_t query_lut_elements(size_t padded_dim) {
+    return (padded_dim / BITS_PER_CHUNK) * LUT_SIZE;
+}
+
+constexpr size_t query_lut_bytes(size_t padded_dim) {
+    return query_lut_elements(padded_dim) * sizeof(half);
+}
+
 constexpr int RABITQ_BQ = 8;
 
 using T = float;
